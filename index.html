@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TasteBox – Food Delivery (Demo)</title>
+<style>
+:root{--o:#ff6b1a;--r:#e23744;--d:#1f1f2b;--l:#fff7f2;--g:#6b6b78}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--l);color:var(--d)}
+header{background:var(--d);color:#fff;padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+.logo{font-weight:800;font-size:22px;color:var(--o)}
+header input{flex:1;min-width:160px;padding:9px 12px;border-radius:24px;border:0}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+.btn{background:var(--o);color:#fff;border:0;padding:9px 14px;border-radius:10px;cursor:pointer;font-weight:600}
+.btn:hover{filter:brightness(1.08)}
+nav button{background:transparent;color:#fff;border:1px solid #555;padding:8px 12px;border-radius:10px;cursor:pointer}
+nav button.solid{background:var(--o);border-color:var(--o)}
+.btn.r{background:var(--r)}.btn.g{background:#e6e6ea;color:var(--d)}
+main{max-width:1100px;margin:auto;padding:16px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px}
+.chip{padding:8px 14px;border-radius:20px;background:#fff;border:1px solid #f0d6c8;cursor:pointer;white-space:nowrap}
+.chip.on{background:var(--o);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.card{background:#fff;border-radius:16px;padding:14px;box-shadow:0 2px 10px #0001;transition:transform .2s}
+.card:hover{transform:translateY(-3px)}
+.img{font-size:56px;text-align:center;background:#ffe8da;border-radius:12px;padding:12px}
+.veg{display:inline-block;width:12px;height:12px;border:2px solid;margin-right:6px;vertical-align:middle}
+.v{color:#1a9b3c}.n{color:var(--r)}
+.price s{color:var(--g);margin-right:6px}.price b{font-size:18px}
+.box{background:#fff;border-radius:16px;padding:18px;max-width:560px;margin:20px auto;box-shadow:0 2px 10px #0001}
+input,select{width:100%;padding:10px;margin:6px 0 12px;border:1px solid #ddd;border-radius:10px;font-size:15px}
+.row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;flex-wrap:wrap}
+.tot{font-weight:800;font-size:18px;border-top:2px dashed #ddd;padding-top:10px}
+.msg{padding:10px;border-radius:10px;margin:8px 0}.ok{background:#e6f7ec}.err{background:#fde7e9}
+.demo{background:#fff3c4;padding:8px 12px;border-radius:10px;font-size:13px;margin-bottom:12px}
+.steps div{padding:7px 0;color:#aaa}.steps div.done{color:#1a9b3c;font-weight:600}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--d);color:#fff;padding:12px 18px;border-radius:12px;display:none;z-index:9}
+a{color:var(--o)}
+</style></head><body>
+<header><span class="logo">TasteBox</span><input id="q" placeholder="Search food" oninput="if(S.page==='home')grid()"><nav id="nav"></nav></header>
+<main id="app"></main>
+<div class="toast" id="toast"></div>
+<script>
+const ST=['Order Placed','Order Confirmed','Food Preparing','Food Ready','Picked Up by Delivery Partner','Out for Delivery','Reached Customer Location','Order Delivered'];
+const CATS=['Pizza','Burgers','Biryani','South Indian','North Indian','Chinese','Desserts','Ice Cream','Beverages','Fast Food'];
+const $=id=>document.getElementById(id);
+let S={token:localStorage.getItem('tb_token'),adminToken:null,admin:false,adm:{},user:null,items:[],
+  totals:{subtotal:0,discount:0,deliveryFee:0,tax:0,total:0},coupon:null,couponError:null,
+  orders:[],foods:[],cat:'All',page:'home',track:null,auth:'login',pending:null,cmsg:null};
+const cnt=()=>S.items.reduce((a,i)=>a+i.qty,0);
+
+function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',2400)}
+function go(p){S.page=p;S.cmsg=null;render();window.scrollTo(0,0)}
+function setSession(token,user){S.token=token;S.user=user;localStorage.setItem('tb_token',token)}
+function logout(){S.token=null;S.user=null;S.items=[];S.orders=[];localStorage.removeItem('tb_token');go('login')}
+
+async function api(path,o={}){
+  const tok=o.admin?S.adminToken:S.token;
+  const r=await fetch('/api'+path,{method:o.method||'GET',headers:{'Content-Type':'application/json',...(tok?{Authorization:'Bearer '+tok}:{})},body:o.body?JSON.stringify(o.body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){const e=new Error(j.error||'Request failed');e.status=r.status;throw e}
+  return j;
+}
+// Runs an action, shows the result as a toast, and re-renders the page
+async function act(fn,msg){
+  try{await fn();if(msg)toast(msg)}
+  catch(e){if(e.status===401&&S.token&&S.page!=='admin')return logout();toast(e.message||'Cannot reach server. Is it running?')}
+  render();
+}
+async function loadCart(){const c=await api('/cart');Object.assign(S,{items:c.items,totals:c.totals,coupon:c.coupon,couponError:c.couponError})}
+async function loadOrders(){S.orders=(await api('/orders')).orders}
+
+async function boot(){
+  try{S.foods=(await api('/foods')).foods}catch{toast('Cannot reach the server. Start it with: npm start')}
+  if(S.token){try{S.user=(await api('/me')).user;await loadCart();await loadOrders()}catch{S.token=null;S.user=null;localStorage.removeItem('tb_token')}}
+  S.page=S.user?'home':'login';render();
+}
+
+function render(){
+  const adm=S.admin?'<button class="solid" onclick="go(\'admin\')">Admin</button>':'';
+  $('nav').innerHTML=S.user?`<button onclick="go('home')">Home</button><button onclick="go('cart')">Cart (${cnt()})</button><button onclick="go('track')">Orders</button><button onclick="go('acc')">Profile</button>${adm}`
+    :`<button class="solid" onclick="go('login')">Login</button>${adm}`;
+  const V={login:vLogin,home:vHome,cart:vCart,checkout:vCheckout,track:vTrack,acc:vAcc,admin:vAdmin};
+  $('app').innerHTML=(V[S.page]||vHome)();
+  if(S.page==='home')grid();
+}
+
+/* ---------- login, register, OTP ---------- */
+function vLogin(){
+  if(S.auth==='otp')return `<div class="box"><h3>Verify OTP</h3><div class="demo">Demo OTP: <b>1234</b></div><input id="otp" placeholder="Enter OTP"><button class="btn" style="width:100%" onclick="verifyOtp()">Verify & Create Account</button></div>`;
+  if(S.auth==='reg')return `<div class="box"><h3>Create account</h3><input id="rn" placeholder="Full name"><input id="re" placeholder="Email"><input id="rm" placeholder="Mobile number (10 digits)"><input id="rp" type="password" placeholder="Password (min 6)"><input id="rc" type="password" placeholder="Confirm password"><button class="btn" style="width:100%" onclick="doReg()">Register</button><p>Have an account? <a href="#" onclick="S.auth='login';render();return false">Login</a></p></div>`;
+  return `<div class="box" style="text-align:center"><div class="logo" style="font-size:34px">TasteBox</div><p style="color:var(--g)">Hungry? Login to order</p><div class="demo">Demo login: demo@tastebox.com / Demo@123</div><input id="li" placeholder="Email or mobile"><input id="lp" type="password" placeholder="Password"><button class="btn" style="width:100%" onclick="doLogin()">Login</button> <button class="btn g" style="width:100%;margin-top:8px" onclick="demo()">Use demo account</button><p><a href="#" onclick="forgot();return false">Forgot password?</a> · <a href="#" onclick="S.auth='reg';render();return false">New here? Register</a> · <a href="#" onclick="go('admin');return false">Admin</a></p></div>`;
+}
+function doLogin(){act(async()=>{const r=await api('/auth/login',{method:'POST',body:{identifier:$('li').value.trim(),password:$('lp').value}});setSession(r.token,r.user);await loadCart();await loadOrders();S.page='home'},'Welcome back!')}
+function demo(){$('li').value='demo@tastebox.com';$('lp').value='Demo@123';doLogin()}
+async function doReg(){const body={name:$('rn').value,email:$('re').value,mobile:$('rm').value,password:$('rp').value,confirm:$('rc').value};
+  try{const r=await api('/auth/register',{method:'POST',body});S.pending=body.email;S.auth='otp';toast(r.message)}catch(e){toast(e.message)}render()}
+function verifyOtp(){act(async()=>{const r=await api('/auth/verify-otp',{method:'POST',body:{email:S.pending,otp:$('otp').value}});setSession(r.token,r.user);S.pending=null;S.auth='login';await loadCart();await loadOrders();S.page='home'},'Welcome to TasteBox!')}
+async function forgot(){const email=prompt('Enter your registered email');if(!email)return;try{toast((await api('/auth/forgot',{method:'POST',body:{email}})).message)}catch(e){toast(e.message)}}
+
+/* ---------- home ---------- */
+function vHome(){return `<div class="demo">🧪 DEMO – no real orders or payments. Coupons: WELCOME50, TASTY20, FLAT100 (min ₹499), FREEDEL, FOOD15</div>
+<div class="chips">${['All',...CATS].map(c=>`<div class="chip ${S.cat===c?'on':''}" onclick="S.cat='${c}';render()">${c}</div>`).join('')}</div>
+<div class="grid" id="grid" style="margin-top:12px"></div>`}
+function grid(){const q=($('q')?.value||'').toLowerCase();
+  $('grid').innerHTML=S.foods.filter(f=>(S.cat==='All'||f.category===S.cat)&&(f.name+' '+f.category).toLowerCase().includes(q)).map(f=>`<div class="card"><div class="img">${f.image}</div><h3 style="margin:10px 0 4px">${f.name}</h3><div style="color:var(--g);font-size:13px">${f.description}</div><div style="margin:6px 0;font-size:14px"><span class="veg ${f.veg?'v':'n'}"></span>${f.veg?'Veg':'Non-veg'} · ⭐ ${f.rating} · ⏱ ${f.prepTime} min</div><div class="price"><s>₹${f.price}</s><b>₹${f.discountPrice}</b></div><button class="btn" style="width:100%;margin-top:8px" onclick="add(${f.id})">Add to Cart</button></div>`).join('')||'<p>No items found.</p>'}
+function add(id){if(!S.token)return go('login');act(async()=>{await api('/cart/add',{method:'POST',body:{foodId:id}});await loadCart()},'Added to cart')}
+
+/* ---------- cart and coupons ---------- */
+const sumRows=t=>`<div class="row"><span>Subtotal</span><span>₹${t.subtotal}</span></div><div class="row"><span>Coupon${S.coupon?' ('+S.coupon+')':''}</span><span>−₹${t.discount}</span></div><div class="row"><span>Delivery</span><span>${t.deliveryFee?'₹'+t.deliveryFee:'FREE'}</span></div><div class="row"><span>Tax (5%)</span><span>₹${t.tax}</span></div><div class="row tot"><span>Total payable</span><span>₹${t.total}</span></div>`;
+function qty(foodId,d){const it=S.items.find(i=>i.foodId===foodId);const q=d===-99?0:it.qty+d;act(async()=>{await api('/cart/update',{method:'POST',body:{foodId,qty:q}});await loadCart()})}
+function clearCart(){act(async()=>{await api('/cart/clear',{method:'POST'});await loadCart()},'Cart cleared')}
+async function applyCoupon(){const code=$('cc').value.trim();try{await api('/coupon',{method:'POST',body:{code}});await loadCart();S.cmsg=['ok',code.toUpperCase()+' applied successfully!']}catch(e){S.cmsg=['err',e.message]}render()}
+function vCart(){if(!S.items.length)return `<div class="box" style="text-align:center"><div style="font-size:70px">🛒</div><h3>Your cart is empty</h3><button class="btn" onclick="go('home')">Browse food</button></div>`;
+  return `<div class="box"><h3>Your Cart</h3>${S.items.map(c=>`<div class="row"><span>${c.image} ${c.name}</span><span><button class="btn g" onclick="qty(${c.foodId},-1)">−</button> ${c.qty} <button class="btn g" onclick="qty(${c.foodId},1)">+</button> ₹${c.lineTotal} <button class="btn r" onclick="qty(${c.foodId},-99)">✕</button></span></div>`).join('')}
+  <hr>${S.couponError?`<div class="msg err">${S.couponError} (coupon removed from total)</div>`:''}${sumRows(S.totals)}
+  <div style="display:flex;gap:8px;margin-top:12px"><input id="cc" placeholder="Coupon code" style="margin:0" value="${S.coupon||''}"><button class="btn" onclick="applyCoupon()">Apply</button></div>
+  ${S.cmsg?`<div class="msg ${S.cmsg[0]}">${S.cmsg[1]}</div>`:''}
+  <div style="display:flex;gap:8px;margin-top:12px"><button class="btn g" onclick="clearCart()">Clear cart</button><button class="btn" style="flex:1" onclick="checkout()">Checkout</button></div></div>`}
+function checkout(){if(!S.user)return go('login');go('checkout')}
+
+/* ---------- checkout and simulated payment ---------- */
+function vCheckout(){if(!S.user)return vNeed();if(!S.items.length)return vCart();
+  return `<div class="box"><h3>Checkout</h3><div class="demo">⚠️ DEMO ONLY – no real payment is processed. Never enter real card, UPI PIN or bank details.</div>
+  <input id="cn" placeholder="Customer name" value="${S.user.name}"><input id="cm" placeholder="Mobile (10 digits)" value="${S.user.mobile}"><input id="ca" placeholder="Delivery address (house no, street, city, PIN)" value="${S.user.lastAddress||''}">
+  <select id="pm">${['UPI','Google Pay','PhonePe','Paytm','Credit Card','Debit Card','Net Banking','Cash on Delivery (COD)','Wallet'].map(x=>`<option>${x}</option>`).join('')}</select>
+  <label><input type="checkbox" id="fail" style="width:auto"> Simulate a failed payment</label><hr>${sumRows(S.totals)}
+  ${S.cmsg?`<div class="msg ${S.cmsg[0]}">${S.cmsg[1]}</div>`:''}
+  <button class="btn" style="width:100%;margin-top:12px" onclick="pay()">Pay ₹${S.totals.total} (Demo)</button></div>`}
+async function pay(){const body={name:$('cn').value,mobile:$('cm').value,address:$('ca').value,paymentMethod:$('pm').value,simulateFailure:$('fail').checked};
+  try{const r=await api('/orders',{method:'POST',body});S.track=r.order.id;S.user.lastAddress=body.address.trim();S.cmsg=null;await loadCart();await loadOrders();S.page='track';toast('Order placed! ID '+r.order.id)}
+  catch(e){S.cmsg=['err',e.message]}
+  render()}
+const vNeed=()=>`<div class="box" style="text-align:center"><p>Please log in to continue.</p><button class="btn" onclick="go('login')">Login</button></div>`;
+
+/* ---------- tracking, history, feedback ---------- */
+function vTrack(){if(!S.user)return vNeed();
+  if(!S.orders.length)return `<div class="box"><h3>No orders yet</h3><button class="btn" onclick="go('home')">Order food</button></div>`;
+  const o=S.orders.find(x=>x.id===S.track)||S.orders[0],p=o.stage/7*100;
+  return `<div class="box"><h3>Order ${o.id}</h3><p>Estimated delivery: ~${(7-o.stage)*5} min (demo) · Payment: ${o.paymentStatus}</p>
+  <div style="background:#e6e6ea;height:10px;border-radius:6px;position:relative;margin-top:22px"><div style="background:var(--o);height:10px;border-radius:6px;width:${p}%;transition:width .6s"></div><span style="position:absolute;top:-16px;left:calc(${p}% - 10px);font-size:20px;transition:left .6s">🛵</span></div>
+  <div class="steps" style="margin-top:16px">${ST.map((x,i)=>`<div class="${i<=o.stage?'done':''}">${i<=o.stage?'✔':'○'} ${x}</div>`).join('')}</div>
+  <p><b>Delivery partner (demo):</b> Ravi Kumar · Bike · KA-01-DEMO-1234</p>
+  <p><b>Deliver to:</b> ${o.address.name}, ${o.address.address}</p>
+  <p><b>Items:</b> ${o.items.map(i=>i.qty+'× '+i.name).join(', ')} · <b>Total:</b> ₹${o.total}</p>
+  ${o.feedback?`<div class="msg ok">Thank you for your feedback! Overall ${o.feedback.overall}/5 ★</div>`
+    :o.stage===7?`<h4>Rate your order</h4><select id="fr">${[5,4,3,2,1].map(n=>`<option value="${n}">Overall ${n} ★</option>`).join('')}</select><select id="ff">${[5,4,3,2,1].map(n=>`<option value="${n}">Food ${n} ★</option>`).join('')}</select><select id="fd">${[5,4,3,2,1].map(n=>`<option value="${n}">Delivery ${n} ★</option>`).join('')}</select><input id="fc" placeholder="Write feedback (optional)"><button class="btn" onclick="fb('${o.id}')">Submit feedback</button>`
+    :'<p style="color:var(--g)">Feedback opens once your order is delivered.</p>'}
+  </div><div class="box"><h3>Your orders</h3>${S.orders.map(x=>`<div class="row"><a href="#" onclick="S.track='${x.id}';render();return false">${x.id}</a><span>₹${x.total} · ${ST[x.stage]}</span></div>`).join('')}</div>`}
+function fb(id){act(async()=>{await api('/orders/'+id+'/feedback',{method:'POST',body:{overall:+$('fr').value,food:+$('ff').value,delivery:+$('fd').value,comment:$('fc').value.trim()}});await loadOrders()},'Thank you for your feedback!')}
+// Refresh order stages every 3 seconds, re-rendering only when a stage changes
+let lastKey='';
+setInterval(async()=>{if(S.page!=='track'||!S.token)return;try{await loadOrders();const k=S.orders.map(o=>o.id+o.stage+!!o.feedback).join();if(k!==lastKey){lastKey=k;render()}}catch{}},3000);
+
+/* ---------- profile ---------- */
+function vAcc(){if(!S.user)return vNeed();
+  return `<div class="box"><h3>My Profile</h3><input id="pn" value="${S.user.name}"><input id="pmb" value="${S.user.mobile}"><input value="${S.user.email}" disabled>
+  <button class="btn" onclick="saveProf()">Save changes</button> <button class="btn r" onclick="logout()">Logout</button>
+  <h4>Saved delivery address</h4><p>${S.user.lastAddress||'None yet. Your last order address is saved here.'}</p>
+  <h4>Payment history</h4>${S.orders.map(o=>`<div class="row"><span>${o.id}</span><span>${o.paymentMethod} · ₹${o.total} · ${o.paymentStatus}</span></div>`).join('')||'<p>No payments yet</p>'}
+  <h4>Applied coupons</h4><p>${[...new Set(S.orders.filter(o=>o.couponCode).map(o=>o.couponCode))].join(', ')||'None yet'}</p>
+  <h4>Feedback history</h4>${S.orders.filter(o=>o.feedback).map(o=>`<div class="row"><span>${o.id}</span><span>${o.feedback.overall}★ ${o.feedback.comment}</span></div>`).join('')||'<p>No feedback yet</p>'}</div>`}
+function saveProf(){act(async()=>{S.user=(await api('/me',{method:'PUT',body:{name:$('pn').value,mobile:$('pmb').value}})).user},'Profile saved')}
+
+/* ---------- admin ---------- */
+function vAdmin(){if(!S.admin)return `<div class="box"><h3>Admin Login</h3><div class="demo">admin@tastebox.com / Admin@123</div><input id="ae" value="admin@tastebox.com"><input id="ap" type="password" placeholder="Password"><button class="btn" style="width:100%" onclick="adminLogin()">Login</button></div>`;
+  const a=S.adm,d=a.dash||{};
+  return `<div class="box" style="max-width:1000px"><h3>Admin Dashboard</h3>
+  <div class="row"><span>Customers: ${d.customers}</span><span>Orders: ${d.orders}</span><span>Revenue (demo): ₹${d.revenue}</span><span>Pending: ${d.pending}</span><span>Delivered: ${d.delivered}</span></div>
+  <h4>Orders</h4>${(a.orders||[]).map(o=>`<div class="row"><span>${o.id} · ${o.address.name} · ${o.userEmail}</span><span>₹${o.total} · ${ST[o.stage]} · ${o.paymentStatus} ${o.stage<7?`<button class="btn" onclick="adv('${o.id}')">Advance</button>`:''}</span></div>`).join('')||'<p>No orders</p>'}
+  <h4>Food items</h4>${(a.foods||[]).map(f=>`<div class="row"><span>${f.image} ${f.name} (${f.category})</span><span>₹${f.discountPrice} <button class="btn g" onclick="editP(${f.id})">Edit price</button> <button class="btn r" onclick="delF(${f.id})">Delete</button></span></div>`).join('')}
+  <button class="btn" onclick="addF()">+ Add food item</button>
+  <h4>Customers</h4>${(a.users||[]).map(u=>`<div class="row"><span>${u.name}</span><span>${u.email} · ${u.mobile}</span></div>`).join('')}
+  <h4>Feedback</h4>${(a.feedback||[]).map(f=>`<div class="row"><span>${f.orderId} · ${f.userEmail}</span><span>${f.overall}★ ${f.comment||''}</span></div>`).join('')||'<p>No feedback</p>'}
+  <br><button class="btn g" onclick="exitAdmin()">Exit admin</button></div>`}
+async function loadAdmin(){const[d,o,u,f,fb]=await Promise.all([api('/admin/dashboard',{admin:true}),api('/admin/orders',{admin:true}),api('/admin/users',{admin:true}),api('/admin/foods',{admin:true}),api('/admin/feedback',{admin:true})]);
+  S.adm={dash:d,orders:o.orders,users:u.users,foods:f.foods,feedback:fb.feedback}}
+async function adminLogin(){try{const r=await api('/admin/login',{method:'POST',body:{email:$('ae').value,password:$('ap').value}});S.adminToken=r.token;S.admin=true;await loadAdmin();S.page='admin'}catch(e){toast(e.message)}render()}
+function exitAdmin(){S.admin=false;S.adminToken=null;S.adm={};go('home')}
+function adv(id){act(async()=>{await api('/admin/orders/'+id+'/advance',{method:'POST',admin:true});await loadAdmin()},'Order advanced')}
+function editP(id){const f=S.foods.find(x=>x.id===id);const p=+prompt('New price (₹) for '+f.name,f.discountPrice);if(!(p>0))return;
+  act(async()=>{await api('/admin/foods/'+id,{method:'PUT',admin:true,body:{price:p,discountPrice:p}});await loadAdmin();S.foods=(await api('/foods')).foods},'Price updated')}
+function delF(id){if(!confirm('Delete this item?'))return;act(async()=>{await api('/admin/foods/'+id,{method:'DELETE',admin:true});await loadAdmin();S.foods=(await api('/foods')).foods},'Item deleted')}
+function addF(){const name=prompt('Food name');if(!name)return;const price=+prompt('Price (₹)');if(!(price>0))return;const category=prompt('Category: '+CATS.join(', '),'Pizza');
+  act(async()=>{await api('/admin/foods',{method:'POST',admin:true,body:{name,category,price,discountPrice:price,veg:true,image:'🍽️',description:'New item',prepTime:20}});await loadAdmin();S.foods=(await api('/foods')).foods},'Item added')}
+
+boot();
+</script></body></html>
